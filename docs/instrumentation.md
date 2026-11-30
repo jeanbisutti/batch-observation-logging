@@ -343,21 +343,62 @@ TaskletStep importStep(JobRepository jobRepository) {   // concrete class: the a
 }
 ```
 
-The application fails to start with `No context holder available for job scope`. Spring
-Batch's `BatchObservabilityBeanPostProcessor` calls the scoped proxy outside the job scope,
-and it only does so when an `ObservationRegistry` bean exists, which this starter provides.
+When a job bean uses this step and an `ObservationRegistry` bean exists, the application fails
+to start with `No context holder available for job scope`. Spring Batch's
+`BatchObservabilityBeanPostProcessor` calls the step's scoped proxy at startup, outside any
+job. The proxy is a subclass of `TaskletStep`, so the post-processor takes it for a step and
+asks it for its observation registry, and the proxy can only reach the real step inside a
+running job.
 
-Fix: declare the return type as `Step`. The step is then logged.
+This comes from Spring Batch, not from this starter, whose part is only to provide an
+`ObservationRegistry` bean. A reproduction with plain Spring Boot and Spring Batch, and an
+`ObservationRegistry` bean of the application's own, fails the same way:
+
+| Configuration, with a job using the step | Without an `ObservationRegistry` bean | With one |
+| --- | --- | --- |
+| `@JobScope TaskletStep` | Starts | **Fails to start** |
+| `@JobScope Step` | Starts | Starts |
+| An unscoped step with a `@StepScope` tasklet | Starts | Starts |
+
+**Fix 1, the recommended one: don't scope the step.** Scope what needs the job parameters: its
+tasklet, reader or writer. Spring Batch advises against scoping steps, with job or step scope
+([spring-batch#3900](https://github.com/spring-projects/spring-batch/issues/3900)). The step is
+logged as usual.
+
+```java
+@Bean
+@StepScope
+Tasklet importTasklet(@Value("#{jobParameters['file']}") String file) {   // late binding here
+	return (contribution, chunkContext) -> {
+		...
+		return RepeatStatus.FINISHED;
+	};
+}
+
+@Bean
+Step importStep(JobRepository jobRepository, Tasklet importTasklet) {   // not scoped: logged
+	return new StepBuilder("importStep", jobRepository)
+		.tasklet(importTasklet, transactionManager)
+		.build();
+}
+```
+
+**Fix 2: declare `Step` as the return type.** The proxy then only implements `Step`, the
+post-processor leaves it alone, and the real step gets the registry when the job creates it,
+so it is logged. A job-scoped step has other problems in Spring Batch, though: for example,
+`JobOperator.stop()` fails on it from another thread (the same issue).
 
 ```java
 @Bean
 @JobScope
-Step importStep(JobRepository jobRepository) {   // logged
+Step importStep(JobRepository jobRepository) {   // starts, logged
 	...
 }
 ```
 
-Checked by experiment, on both Spring Batch 6.0 and 6.1.
+Checked by experiment, on Spring Batch 6.0.6 and 6.1.0: the failure with and without this
+starter, and both fixes. The post-processor's code is the same on Spring Batch's `main`
+branch.
 
 ### Not logged: a step with an explicit `NOOP` observation registry
 

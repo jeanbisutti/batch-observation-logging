@@ -44,14 +44,33 @@ observations Spring Batch emits. It uses no JFR and no reflection.
 > Details, tests and code: [What is instrumented, and what isn't](docs/instrumentation.md).
 
 > [!WARNING]
-> A `@JobScope` step bean whose `@Bean` method declares a concrete class, e.g.
-> `@Bean @JobScope TaskletStep myStep(...)`, makes the application **fail to start**
-> (`No context holder available for job scope`) once an `ObservationRegistry` bean exists,
-> and this starter provides one.
+> **A job-scoped step declared with a concrete class prevents startup.** An application fails
+> to start with `No context holder available for job scope` when it has an
+> `ObservationRegistry` bean, which this starter provides, and a job using a step like this
+> one:
 >
-> The cause is Spring Batch's `BatchObservabilityBeanPostProcessor`, which calls the scoped
-> proxy outside the job scope. Declare the return type as `Step` instead; the step is then
-> logged.
+> ```java
+> @Bean
+> @JobScope
+> TaskletStep importStep(...)   // a concrete class as the return type
+> ```
+>
+> This comes from Spring Batch, not from this starter: plain Spring Boot and Spring Batch fail
+> the same way as soon as an `ObservationRegistry` bean exists. Spring Batch's
+> `BatchObservabilityBeanPostProcessor` calls the step's scoped proxy at startup, outside any
+> job. Checked on Spring Batch 6.0.6 and 6.1.0.
+>
+> Fixes, best first:
+> 1. **Don't scope the step.** Scope what needs the job parameters instead: its tasklet,
+>    reader or writer. That is Spring Batch's own advice: a step shouldn't be job- or
+>    step-scoped
+>    ([spring-batch#3900](https://github.com/spring-projects/spring-batch/issues/3900)). The
+>    step is logged as usual.
+> 2. **Declare `Step` as the return type.** The application starts and the step is logged,
+>    but a job-scoped step has other problems in Spring Batch, e.g. with
+>    `JobOperator.stop()` (the same issue).
+>
+> Code: [Fails to start: a `@JobScope` step bean declared with a concrete class](docs/instrumentation.md#fails-to-start-a-jobscope-step-bean-declared-with-a-concrete-class).
 
 | Folder | Content |
 | --- | --- |
